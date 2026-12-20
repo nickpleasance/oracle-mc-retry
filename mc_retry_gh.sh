@@ -7,15 +7,15 @@ C="$OCI_TENANCY"
 END=$(( $(date +%s) + ${RUN_MINUTES:-285} * 60 ))
 log(){ echo "$(date -u '+%F %T') $*"; }
 
-VCN=$(oci network vcn list -c "$C" --display-name mc-vcn --lifecycle-state AVAILABLE --query 'data[0].id' --raw-output)
+VCN=$(oci network vcn list -c "$C" --display-name mc-vcn --lifecycle-state AVAILABLE --query 'data[0].id' --raw-output 2>/dev/null)
 if [ -z "$VCN" ] || [ "$VCN" = "null" ]; then log "ERROR: network mc-vcn not found (check the OCI secrets)"; exit 1; fi
-SUB=$(oci network subnet list -c "$C" --vcn-id "$VCN" --display-name mc-subnet --query 'data[0].id' --raw-output)
-IMG=$(oci compute image list -c "$C" --operating-system "Canonical Ubuntu" --operating-system-version "24.04" --shape VM.Standard.A1.Flex --sort-by TIMECREATED --query 'data[0].id' --raw-output)
-ADS=$(oci iam availability-domain list -c "$C" --query 'data[0:2].name' --raw-output | tr -d '[]", ' | grep .)
+SUB=$(oci network subnet list -c "$C" --vcn-id "$VCN" --display-name mc-subnet --query 'data[0].id' --raw-output 2>/dev/null)
+IMG=$(oci compute image list -c "$C" --operating-system "Canonical Ubuntu" --operating-system-version "24.04" --shape VM.Standard.A1.Flex --sort-by TIMECREATED --query 'data[0].id' --raw-output 2>/dev/null)
+ADS=$(oci iam availability-domain list -c "$C" --query 'data[0:2].name' --raw-output 2>/dev/null | tr -d '[]", ' | grep .)
 if [ -z "$SUB" ] || [ "$SUB" = "null" ] || [ -z "$IMG" ] || [ "$IMG" = "null" ] || [ -z "$ADS" ]; then
-  log "ERROR: lookup failed (subnet=$SUB image=$IMG)"; exit 1
+  log "ERROR: could not look up the subnet, image or availability domains"; exit 1
 fi
-log "Network ready. Image: $IMG"
+log "Network ready."
 
 # Carry the attempt count on from the last run
 n=$(oci network vcn get --vcn-id "$VCN" --query 'data."freeform-tags".attempts' --raw-output 2>/dev/null)
@@ -25,7 +25,7 @@ beat(){ oci network vcn update --vcn-id "$VCN" --force --freeform-tags "{\"heart
 
 while [ "$(date +%s)" -lt "$END" ]; do
   EXIST=$(oci compute instance list -c "$C" --display-name minecraft --query "data[?\"lifecycle-state\"!='TERMINATED'].id | [0]" --raw-output 2>/dev/null)
-  if [ -n "$EXIST" ] && [ "$EXIST" != "null" ]; then log "SUCCESS - instance exists: $EXIST"; beat SUCCESS; exit 0; fi
+  if [ -n "$EXIST" ] && [ "$EXIST" != "null" ]; then log "SUCCESS - the minecraft instance exists"; beat SUCCESS; exit 0; fi
   n=$((n+1))
   for AD in $ADS; do
     for S in "2 12" "1 6"; do
@@ -33,9 +33,10 @@ while [ "$(date +%s)" -lt "$END" ]; do
       if OUT=$(oci compute instance launch --no-retry -c "$C" --availability-domain "$AD" --shape VM.Standard.A1.Flex \
           --shape-config "{\"ocpus\":$1,\"memoryInGBs\":$2}" --image-id "$IMG" --subnet-id "$SUB" \
           --assign-public-ip true --display-name minecraft --ssh-authorized-keys-file "$HOME/mc_key.pub" 2>&1 >/dev/null); then
-        log "SUCCESS - created in $AD with $1 OCPU / $2 GB"; beat SUCCESS; exit 0
+        log "SUCCESS - created with $1 OCPU / $2 GB"; beat SUCCESS; exit 0
       fi
-      log "$AD, $1 OCPU: $(echo "$OUT" | grep -o '"message": "[^"]*"' | head -1)"
+      # Log only Oracle's error code (e.g. InternalError = out of capacity), never IDs
+      log "AD-${AD##*-}, $1 OCPU: $(echo "$OUT" | grep -o '"code": "[^"]*"' | head -1 | cut -d'"' -f4)"
       sleep 5
     done
   done
