@@ -1,0 +1,47 @@
+name: Oracle Minecraft retry
+
+on:
+  schedule:
+    - cron: "7 */5 * * *"   # a new run every 5 hours; each run retries every 5 min for ~4h45m
+  workflow_dispatch:          # lets you start it by hand from the Actions tab
+
+concurrency:
+  group: mc-retry
+  cancel-in-progress: false   # never two runs at once
+
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OCI CLI
+        run: pip install --quiet oci-cli
+
+      - name: Configure OCI CLI
+        env:
+          OCI_USER: ${{ secrets.OCI_USER }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_TENANCY: ${{ secrets.OCI_TENANCY }}
+          OCI_KEY: ${{ secrets.OCI_KEY }}
+          SSH_PUBKEY: ${{ secrets.SSH_PUBKEY }}
+        run: |
+          mkdir -p ~/.oci
+          printf '%s\n' "$OCI_KEY" > ~/.oci/key.pem
+          chmod 600 ~/.oci/key.pem
+          cat > ~/.oci/config <<CFG
+          [DEFAULT]
+          user=$OCI_USER
+          fingerprint=$OCI_FINGERPRINT
+          tenancy=$OCI_TENANCY
+          region=uk-london-1
+          key_file=$HOME/.oci/key.pem
+          CFG
+          chmod 600 ~/.oci/config
+          printf '%s\n' "$SSH_PUBKEY" > ~/mc_key.pub
+
+      - name: Try to create the server
+        env:
+          OCI_TENANCY: ${{ secrets.OCI_TENANCY }}
+        run: bash mc_retry_gh.sh
