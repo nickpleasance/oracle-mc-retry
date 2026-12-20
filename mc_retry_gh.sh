@@ -42,7 +42,7 @@ while [ "$(date +%s)" -lt "$END" ]; do
       fi
       # Log only Oracle's error code (e.g. InternalError = out of capacity), never IDs
       log "AD-${AD##*-}, $1 OCPU: $(echo "$OUT" | grep -o '"code": "[^"]*"' | head -1 | cut -d'"' -f4)"
-      sleep 5
+      sleep 30   # Oracle rejects launches sent too close together (TooManyRequests)
     done
   done
   log "Attempt $n: no capacity yet, retrying in 5 min"
