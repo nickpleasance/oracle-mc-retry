@@ -43,6 +43,11 @@ jobs:
           CFG
           chmod 600 ~/.oci/config
           printf '%s\n' "$SSH_PUBKEY" > ~/mc_key.pub
+          # Sanity checks that print nothing secret
+          grep -q 'BEGIN' ~/.oci/key.pem && echo "API key file looks OK ($(wc -l < ~/.oci/key.pem) lines)" || echo "OCI_KEY secret doesn't look like a .pem key"
+          grep -q '^ssh-' ~/mc_key.pub && echo "SSH key looks OK" || echo "SSH_PUBKEY secret doesn't start with ssh-"
+          for v in OCI_USER OCI_TENANCY; do case "${!v}" in ocid1.*) echo "$v looks OK";; *) echo "$v doesn't start with ocid1.";; esac; done
+          case "$OCI_FINGERPRINT" in ??:??:*) echo "OCI_FINGERPRINT looks OK";; *) echo "OCI_FINGERPRINT doesn't look like aa:bb:cc:...";; esac
 
       - name: Try to create the server
         env:
