@@ -5,6 +5,9 @@ on:
     - cron: "7 */5 * * *"   # a new run every 5 hours; each run retries every 5 min for ~4h45m
   workflow_dispatch:          # lets you start it by hand from the Actions tab
 
+permissions:
+  contents: read              # the workflow can only read this repo, never change it
+
 concurrency:
   group: mc-retry
   cancel-in-progress: false   # never two runs at once
