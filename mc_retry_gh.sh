@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# GitHub Actions version of ~/mc_retry.sh: same launch attempts and same mc-vcn tags,
+# but runs on GitHub's servers so it doesn't depend on Cloud Shell or your laptop.
+set -u
+export OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING=True
+C="$OCI_TENANCY"
+END=$(( $(date +%s) + ${RUN_MINUTES:-285} * 60 ))
+log(){ echo "$(date -u '+%F %T') $*"; }
+
+VCN=$(oci network vcn list -c "$C" --display-name mc-vcn --lifecycle-state AVAILABLE --query 'data[0].id' --raw-output)
+if [ -z "$VCN" ] || [ "$VCN" = "null" ]; then log "ERROR: network mc-vcn not found (check the OCI secrets)"; exit 1; fi
+SUB=$(oci network subnet list -c "$C" --vcn-id "$VCN" --display-name mc-subnet --query 'data[0].id' --raw-output)
+IMG=$(oci compute image list -c "$C" --operating-system "Canonical Ubuntu" --operating-system-version "24.04" --shape VM.Standard.A1.Flex --sort-by TIMECREATED --query 'data[0].id' --raw-output)
+ADS=$(oci iam availability-domain list -c "$C" --query 'data[0:2].name' --raw-output | tr -d '[]", ' | grep .)
+if [ -z "$SUB" ] || [ "$SUB" = "null" ] || [ -z "$IMG" ] || [ "$IMG" = "null" ] || [ -z "$ADS" ]; then
+  log "ERROR: lookup failed (subnet=$SUB image=$IMG)"; exit 1
+fi
+log "Network ready. Image: $IMG"
+
+# Carry the attempt count on from the last run
+n=$(oci network vcn get --vcn-id "$VCN" --query 'data."freeform-tags".attempts' --raw-output 2>/dev/null)
+case "$n" in ''|*[!0-9]*) n=0 ;; esac
+
+beat(){ oci network vcn update --vcn-id "$VCN" --force --freeform-tags "{\"heartbeat\":\"$(date -u +%FT%TZ)\",\"attempts\":\"$n\",\"status\":\"$1\"}" >/dev/null 2>&1; }
+
+while [ "$(date +%s)" -lt "$END" ]; do
+  EXIST=$(oci compute instance list -c "$C" --display-name minecraft --query "data[?\"lifecycle-state\"!='TERMINATED'].id | [0]" --raw-output 2>/dev/null)
+  if [ -n "$EXIST" ] && [ "$EXIST" != "null" ]; then log "SUCCESS - instance exists: $EXIST"; beat SUCCESS; exit 0; fi
+  n=$((n+1))
+  for AD in $ADS; do
+    for S in "2 12" "1 6"; do
+      set -- $S
+      if OUT=$(oci compute instance launch --no-retry -c "$C" --availability-domain "$AD" --shape VM.Standard.A1.Flex \
+          --shape-config "{\"ocpus\":$1,\"memoryInGBs\":$2}" --image-id "$IMG" --subnet-id "$SUB" \
+          --assign-public-ip true --display-name minecraft --ssh-authorized-keys-file "$HOME/mc_key.pub" 2>&1 >/dev/null); then
+        log "SUCCESS - created in $AD with $1 OCPU / $2 GB"; beat SUCCESS; exit 0
+      fi
+      log "$AD, $1 OCPU: $(echo "$OUT" | grep -o '"message": "[^"]*"' | head -1)"
+      sleep 5
+    done
+  done
+  log "Attempt $n: no capacity yet, retrying in 5 min"
+  beat RUNNING
+  sleep 300
+done
+log "Run time limit reached; the next scheduled run carries on."
